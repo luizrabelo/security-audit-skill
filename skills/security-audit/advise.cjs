@@ -32,6 +32,7 @@ const planner = require("./unit-review/plan-units.cjs");
 const crossUnit = require("./unit-review/cross-unit.cjs");
 const scanDeps = require("./deps/scan-deps.cjs");
 const parsers = require("./deps/parsers.cjs");
+const gitRun = require("./git-run.cjs");
 
 // The estimates, calibrated on 11 full audits of 4 to 183 units (2026-11, effort medium, delegate/run-agents.cjs, 4
 // agents at a time and one at 6, on a shared host). The earlier estimate was low by a factor of 1.1 to 2.0 in agents
@@ -96,7 +97,7 @@ function parseArgs(argv) {
 }
 
 function git(repo, args) {
-  try { return childProcess.execFileSync("git", ["-C", repo, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }); } catch (error) { planner.gitStartWarning(error, "advise"); return ""; }
+  try { return gitRun.run(repo, args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }); } catch (error) { planner.gitStartWarning(error, "advise"); return ""; }
 }
 
 /** Can the code of the repository run offline? A guess from the files that a build needs. */
