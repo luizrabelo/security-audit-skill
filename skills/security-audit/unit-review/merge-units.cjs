@@ -53,6 +53,7 @@ const fs = require("fs");
 const path = require("path");
 const classes = require("../attack-classes.cjs");
 const gate = require("../diff-review/gate.cjs");
+const safeIo = require("../safe-io.cjs");
 const { scopeParts, scopeText } = require("./plan-units.cjs");
 
 const BASELINE_VERSION = 1;
@@ -131,13 +132,13 @@ function parseArgs(argv) {
 
 function readJson(file, what) {
   let data;
-  try { data = JSON.parse(fs.readFileSync(file, "utf8")); } catch (error) { throw new Error(`cannot read ${what} ${file} (${error.code || "not JSON"})`); }
+  try { data = safeIo.readJsonCapped(file); } catch (error) { throw new Error(`cannot read ${what} ${file} (${error.code || "not JSON"})`); }
   if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error(`${what} ${file} is not a JSON object`);
   return data;
 }
 
 function readText(file, what) {
-  try { return fs.readFileSync(file, "utf8"); } catch (error) { throw new Error(`cannot read ${what} ${file} (${error.code || "error"})`); }
+  try { return safeIo.readTextCapped(file); } catch (error) { throw new Error(`cannot read ${what} ${file} (${error.code || "error"})`); }
 }
 
 /** The review of one unit: { findings, leads, notes, rejected } or { error }. */
@@ -271,11 +272,24 @@ function applyVerdicts(dir, groups) {
   return counts;
 }
 
-function countLines(file) {
-  const data = fs.readFileSync(file);
+/** The number of lines of `file`, counting no further than `atLeast`: the scan stops as soon as the count reaches it. */
+function countLinesUpTo(file, atLeast) {
+  const fd = fs.openSync(file, "r");
+  const buffer = Buffer.alloc(65536);
   let lines = 0;
-  for (let i = 0; i < data.length; i += 1) if (data[i] === 10) lines += 1;
-  return data.length > 0 && data[data.length - 1] !== 10 ? lines + 1 : lines;
+  let last = -1;
+  let read = 0;
+  try {
+    let n;
+    while ((n = fs.readSync(fd, buffer, 0, buffer.length, read)) > 0) {
+      read += n;
+      for (let i = 0; i < n; i += 1) {
+        if (buffer[i] === 10) { lines += 1; if (lines >= atLeast) return lines; }
+        last = buffer[i];
+      }
+    }
+  } finally { fs.closeSync(fd); }
+  return read > 0 && last !== 10 ? lines + 1 : lines;
 }
 
 function merge(opts) {
@@ -328,7 +342,7 @@ function merge(opts) {
   for (const f of findings) {
     if (!opts.repo) { f.location = "unchecked"; continue; }
     const real = gate.resolveInRepo(opts.repo, f.file);
-    f.location = !real ? "no-such-file" : f.line <= countLines(real) ? "ok" : "line-out-of-range";
+    f.location = !real ? "no-such-file" : f.line <= countLinesUpTo(real, f.line) ? "ok" : "line-out-of-range";
   }
   findings = gate.dedupe(findings);
   // Two passes word and classify one defect differently: one finding for each defect (sameDefect), with the higher severity.
@@ -587,17 +601,17 @@ function main(argv) {
       fs.mkdirSync(opts.checkPackets, { recursive: true });
       // A prompt of an earlier run must not stay beside the prompts of this run.
       for (const name of fs.readdirSync(opts.checkPackets)) if (/^check-\d{3,}\.md$/.test(name)) fs.rmSync(path.join(opts.checkPackets, name), { force: true });
-      for (const packet of checkPackets) fs.writeFileSync(path.join(opts.checkPackets, packet.name), packet.text);
+      for (const packet of checkPackets) safeIo.writeArtifact(path.join(opts.checkPackets, packet.name), packet.text);
     } catch (error) { process.stderr.write(`merge-units: cannot write the check prompts (${error.code || error.message})\n`); return 2; }
   }
   fs.mkdirSync(opts.out, { recursive: true });
-  fs.writeFileSync(path.join(opts.out, "findings.json"), `${JSON.stringify(result, null, 1)}\n`);
-  fs.writeFileSync(path.join(opts.out, "baseline.json"), `${JSON.stringify(baseline, null, 1)}\n`);
-  fs.writeFileSync(path.join(opts.out, "report.md"), renderReport(result, opts.showLow));
+  safeIo.writeArtifact(path.join(opts.out, "findings.json"), `${JSON.stringify(result, null, 1)}\n`);
+  safeIo.writeArtifact(path.join(opts.out, "baseline.json"), `${JSON.stringify(baseline, null, 1)}\n`);
+  safeIo.writeArtifact(path.join(opts.out, "report.md"), renderReport(result, opts.showLow));
   if (opts.sarif) {
     const sarif = gate.renderSarif({ findings: result.findings });
     sarif.runs[0].tool.driver.name = "security-audit-unit-review";
-    fs.writeFileSync(opts.sarif, `${JSON.stringify(sarif, null, 2)}\n`);
+    safeIo.writeArtifact(opts.sarif, `${JSON.stringify(sarif, null, 2)}\n`);
   }
   const u = result.summary.units;
   const count = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;

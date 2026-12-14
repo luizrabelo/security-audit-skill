@@ -50,6 +50,7 @@ const path = require("path");
 const classes = require("../attack-classes.cjs");
 const frameworks = require("../framework-defaults.cjs");
 const orgContext = require("../org-context.cjs");
+const safeIo = require("../safe-io.cjs");
 // The same for every packet, so it is built once.
 const classSection = `${classes.candidateRules(path.join(__dirname, ".."))}\n\n${classes.reviewerSection(path.join(__dirname, ".."))}`;
 const crypto = require("crypto");
@@ -67,6 +68,7 @@ const LIMITS = Object.freeze({
   listedFiles: 300,
   threatModelBytes: 60000,
   walkFiles: 200000,
+  inspectionBytes: 16 * 1024 * 1024, // a larger file is not loaded into memory to be classified
   previousFindings: 40,   // findings of the last audit that the packet of one unit lists
 });
 
@@ -224,6 +226,7 @@ function inspect(repo, file) {
   }
   if (stat.size === 0) return { path: file, review: false, reason: "empty" };
   if (kind === "config" && stat.size > LIMITS.dataFileBytes) return { path: file, review: false, reason: "large data file", bytes: stat.size };
+  if (stat.size > LIMITS.inspectionBytes) return { path: file, review: false, reason: "large file", bytes: stat.size };
   const buffer = fs.readFileSync(path.join(repo, file));
   if (buffer.subarray(0, 8000).includes(0)) return { path: file, review: false, reason: "binary" };
   const text = buffer.toString("utf8");
@@ -277,7 +280,7 @@ function findThreatModel(repo, opts) {
   for (const candidate of candidates) {
     const full = path.resolve(repo, candidate);
     if (fs.existsSync(full) && fs.statSync(full).isFile()) {
-      return { path: path.relative(repo, full).split(path.sep).join("/"), text: fs.readFileSync(full, "utf8") };
+      return { path: path.relative(repo, full).split(path.sep).join("/"), text: safeIo.readTextCapped(full, 4 * 1024 * 1024) };
     }
   }
   if (opts.threatModel) throw new Error(`threat model ${opts.threatModel} not found`);
@@ -387,7 +390,7 @@ function renderPacket(instructions, plan, units, unit, tm, surfaces, opts, previ
 }
 
 function loadBaseline(file) {
-  const data = JSON.parse(fs.readFileSync(file, "utf8"));
+  const data = safeIo.readJsonCapped(file);
   if (!data || typeof data !== "object" || typeof data.files !== "object" || data.files === null) throw new Error(`${file} is not a baseline: no \`files\` object`);
   if (!Array.isArray(data.findings)) data.findings = [];
   data.scope = Array.isArray(data.scope) ? data.scope.filter((s) => typeof s === "string" && s.length <= 4096 && !/[\0\r\n]/.test(s)).slice(0, 200) : [];
@@ -443,7 +446,7 @@ function build(opts) {
     units: [], files: {}, skipped: Object.fromEntries(Object.entries(skipped).map(([reason, list]) => [reason, { count: list.length, files: list.slice(0, 50) }])),
   };
   const instructionsPath = opts.instructions || path.join(__dirname, "instructions.md");
-  const instructions = fs.readFileSync(instructionsPath, "utf8");
+  const instructions = safeIo.readTextCapped(instructionsPath);
   const packets = path.join(opts.out, "packets");
   fs.mkdirSync(packets, { recursive: true });
   let written = 0;
@@ -469,14 +472,14 @@ function build(opts) {
       // The topics of the organisation context file that the words of the unit select.
       const topics = orgContext.contextSection(texts, context);
       if (context) record.org_context = topics.chosen;
-      fs.writeFileSync(path.join(opts.out, record.packet), renderPacket(instructions, plan, units, unit, tm, surfaces, opts, previous, companions.text, defaults.text, topics.text));
+      safeIo.writeArtifact(path.join(opts.out, record.packet), renderPacket(instructions, plan, units, unit, tm, surfaces, opts, previous, companions.text, defaults.text, topics.text));
       written += 1;
     }
     plan.units.push(record);
     for (const f of unit.files) plan.files[f.path] = { blob: f.blob, bytes: f.bytes, lines: f.lines, kind: f.kind, unit: unit.id };
   }
   plan.packets = written;
-  fs.writeFileSync(path.join(opts.out, "plan.json"), `${JSON.stringify(plan, null, 1)}\n`);
+  safeIo.writeArtifact(path.join(opts.out, "plan.json"), `${JSON.stringify(plan, null, 1)}\n`);
   return plan;
 }
 

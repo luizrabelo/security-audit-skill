@@ -60,6 +60,7 @@
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
+const safeIo = require("../safe-io.cjs");
 
 const SEVERITIES = ["low", "medium", "high", "critical"];
 const CONFIDENCES = ["low", "medium", "high"];
@@ -875,7 +876,7 @@ function evaluate(raw, opts, meta, check) {
 function writeReport(file, text) {
   try {
     fs.mkdirSync(path.dirname(path.resolve(file)), { recursive: true });
-    fs.writeFileSync(file, text);
+    safeIo.writeArtifact(file, text);
   } catch (error) { throw new UsageError(`cannot write ${file} (${error.code || "error"})`); }
 }
 

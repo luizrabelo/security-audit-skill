@@ -41,6 +41,7 @@ const fs = require("fs");
 const path = require("path");
 const gate = require("../diff-review/gate.cjs");
 const units = require("./merge-units.cjs");
+const safeIo = require("../safe-io.cjs");
 const planner = require("./plan-units.cjs");
 
 const EXIT_GAPS = 3;
@@ -95,7 +96,7 @@ function walk(dir, name, depth = 0, out = [], skip = SKIP_DIRS) {
   return out;
 }
 
-const readJson = (file) => { try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return null; } };
+const readJson = (file) => { try { return safeIo.readJsonCapped(file); } catch { return null; } };
 const rank = (f) => gate.SEVERITIES.indexOf(f.severity) * 10 + gate.CONFIDENCES.indexOf(f.confidence);
 // Of two findings that are one defect, a confirmed one wins, and a refuted or not-security one loses; else the higher severity wins.
 const score = (x) => (units.isDismissed(x) ? 0 : x.check && x.check.verdict === "confirmed" ? 2 : 1);
@@ -450,8 +451,8 @@ function main(argv) {
     // Repeated runs: the report of each run, then one report of all (mergeRuns). The --also directories are only read.
     r = opts.also.length ? mergeRuns([opts.out, ...opts.also].map((dir) => ({ dir, report: build({ ...opts, out: dir }) }))) : build(opts);
   } catch (error) { process.stderr.write(`final-report: ${error.message}\n`); return 2; }
-  fs.writeFileSync(path.join(opts.out, "final.json"), `${JSON.stringify(r, null, 2)}\n`);
-  fs.writeFileSync(path.join(opts.out, "FINAL-REPORT.md"), render(r));
+  safeIo.writeArtifact(path.join(opts.out, "final.json"), `${JSON.stringify(r, null, 2)}\n`);
+  safeIo.writeArtifact(path.join(opts.out, "FINAL-REPORT.md"), render(r));
   process.stderr.write(`final-report: ${r.runs ? `${r.runs.length} runs (found by all ${r.overlap.all}, by one ${r.overlap.one}${r.overlap.some ? `, by some ${r.overlap.some}` : ""}), ` : ""}${r.findings.length} findings, ${r.primitives.length} primitives, ${r.open.length} facts for the owners, ${r.refuted.length} refuted or not security, ${r.location_check ? `location ${r.location_check.ok} ok, ${r.location_check.soft} soft, ${r.location_check.bad} bad${r.location_check.dependency ? `, ${r.location_check.dependency} in dependency source` : ""}, ` : ""}${r.gaps.length ? `${r.gaps.length} GAPS` : "no gap"} (${path.join(opts.out, "FINAL-REPORT.md")})\n`);
   return r.gaps.length ? EXIT_GAPS : 0;
 }
