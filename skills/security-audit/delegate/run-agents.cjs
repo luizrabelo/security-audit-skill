@@ -54,6 +54,60 @@ const os = require("os");
 const path = require("path");
 const gate = require("../diff-review/gate.cjs");
 
+/**
+ * The environment of one agent process. The reviewer runs code chosen by the audited repository (through
+ * its AGENTS.md and files), so it must not inherit the operator's whole environment: only the operating
+ * system basics, the configuration directories of the harnesses, and the API keys of the model providers
+ * pass. Cloud, cluster, and registry credentials never do, whatever their names (`AWS_*`, `GOOGLE_*`,
+ * `AZURE_*`, `KUBERNETES_*`, `SSH_*`, `GH_TOKEN`, ...). `extra` (the configuration this script generates)
+ * is applied last.
+ */
+const AGENT_ENV = new Set(["PATH", "Path", "PATHEXT", "ComSpec", "SystemRoot", "SYSTEMROOT", "windir", "WINDIR",
+  "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "LOGNAME", "USER", "SHELL", "TERM", "COLORTERM", "NO_COLOR",
+  "FORCE_COLOR", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TEMP", "TMP", "TMPDIR", "APPDATA", "LOCALAPPDATA",
+  "ProgramFiles", "ProgramFiles(x86)", "CommonProgramFiles", "OS", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE",
+  "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "OPENCODE_CONFIG_DIR",
+  "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"]);
+const AGENT_ENV_DENY_PREFIX = ["AWS_", "GOOGLE_", "AZURE_", "GCP_", "KUBERNETES_", "SSH_", "DOCKER_AUTH", "CARGO_REGISTRIES"];
+const AGENT_ENV_DENY = new Set(["KUBECONFIG", "GH_TOKEN", "GITHUB_TOKEN", "NPM_TOKEN", "PYPI_TOKEN", "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"]);
+const AGENT_ENV_KEY = /(?:API_KEY|AUTH_TOKEN|OAUTH_TOKEN)$/;
+
+function agentEnv(extra) {
+  const env = {};
+  for (const [name, value] of Object.entries(process.env)) {
+    if (AGENT_ENV.has(name)) env[name] = value;
+    else if (AGENT_ENV_KEY.test(name) && !AGENT_ENV_DENY.has(name) && !AGENT_ENV_DENY_PREFIX.some((p) => name.startsWith(p))) env[name] = value;
+  }
+  return Object.assign(env, extra);
+}
+
+/**
+ * The absolute path of `cmd` on PATH, or `cmd` unchanged when it is already a path or is not found (the
+ * spawn then fails as before). Relative PATH entries and the current directory ("" and ".") are skipped:
+ * an audit run from the checkout must not execute a binary the checkout planted where "." resolves.
+ */
+function resolveBinary(cmd) {
+  if (!cmd || cmd.includes("/") || cmd.includes("\\")) return cmd;
+  const dirs = (process.env.PATH || process.env.Path || "").split(path.delimiter);
+  const exts = process.platform === "win32" ? (process.env.PATHEXT || ".EXE;.CMD;.BAT;.COM").split(";").filter(Boolean) : [""];
+  for (const dir of dirs) {
+    if (!dir || dir === "." || !path.isAbsolute(dir)) continue;
+    for (const ext of exts) {
+      const candidate = path.join(dir, cmd + ext.toLowerCase());
+      try {
+        if (!fs.statSync(candidate).isFile()) continue;
+        if (process.platform !== "win32") fs.accessSync(candidate, fs.constants.X_OK);
+        return candidate;
+      } catch (_) { /* not here */ }
+    }
+    if (process.platform === "win32") {
+      const bare = path.join(dir, cmd);
+      try { if (fs.statSync(bare).isFile()) return bare; } catch (_) { /* not here */ }
+    }
+  }
+  return cmd;
+}
+
 const AGENT = "auditreader";
 const READ_TOOLS = ["read", "glob", "grep", "list"];
 const EXIT = Object.freeze({ missing: 3, notApproved: 4, selfTest: 5 });
@@ -62,7 +116,7 @@ let opencodeMajorCache;
 /** The major version of the `opencode` on PATH, or null when it cannot be read. */
 function opencodeMajor() {
   if (opencodeMajorCache === undefined) {
-    const r = childProcess.spawnSync("opencode", ["--version"], { encoding: "utf8", timeout: 30000 });
+    const r = childProcess.spawnSync(resolveBinary("opencode"), ["--version"], { encoding: "utf8", timeout: 30000 });
     const m = /(\d+)\.\d+\.\d+/.exec(`${r.stdout || ""} ${r.stderr || ""}`);
     opencodeMajorCache = r.status === 0 && m ? Number(m[1]) : null;
   }
@@ -157,8 +211,8 @@ function checkOpenCodeModel(opts) {
   fs.mkdirSync(cwd, { recursive: true });
   const model = opts.model;
   const provider = model.split("/", 1)[0];
-  const catalog = childProcess.spawnSync("opencode", ["models", provider], {
-    cwd, env: { ...process.env, ...opencodeEnv(opts) }, encoding: "utf8", timeout: 30000,
+  const catalog = childProcess.spawnSync(resolveBinary("opencode"), ["models", provider], {
+    cwd, env: agentEnv(opencodeEnv(opts)), encoding: "utf8", timeout: 30000,
   });
   if (catalog.status === 0 && catalog.stdout.split(/\r?\n/).some((line) => line.trim() === model)) return true;
   const reason = catalog.error ? catalog.error.message : catalog.status === 0 ? "model not listed" : `could not list models for provider ${provider} (exit ${catalog.status})`;
@@ -308,7 +362,7 @@ function runAgent(opts, prompt, rawFile) {
   return new Promise((resolve) => {
     const out = fs.openSync(rawFile, "w");
     const err = fs.openSync(`${rawFile}.err`, "w");
-    const child = childProcess.spawn(cmd, args, { cwd: work, env: { ...process.env, ...(env || {}) }, stdio: ["ignore", out, err], detached: true });
+    const child = childProcess.spawn(resolveBinary(cmd), args, { cwd: work, env: agentEnv(env), stdio: ["ignore", out, err], detached: true });
     let killed = false;
     // Some agent command lines do not stop on SIGTERM: kill the whole process group.
     const timer = setTimeout(() => { killed = true; try { process.kill(-child.pid, "SIGKILL"); } catch { /* ended */ } }, opts.timeout * 1000);
@@ -459,4 +513,4 @@ async function main(argv) {
 
 if (require.main === module) main(process.argv.slice(2)).then((code) => { process.exitCode = code; });
 
-module.exports = { AGENT, EXIT, HARNESSES, READ_TOOLS, agentConfig, firstErrorLine, forbidden, invalidReply, opencodeArgs, parseArgs, promptFor };
+module.exports = { AGENT, EXIT, HARNESSES, READ_TOOLS, agentConfig, agentEnv, firstErrorLine, forbidden, invalidReply, opencodeArgs, parseArgs, promptFor, resolveBinary };
