@@ -368,6 +368,19 @@ function withParts(text, vars = {}, dir = __dirname) {
 }
 
 /**
+ * The filled `text` with the threat model guidance that `trusted` selects: the owners' guidance
+ * (THREAT_MODEL_USE) for a threat model the operator named, or the untrusted guidance
+ * (THREAT_MODEL_UNTRUSTED) for one merely found in the checkout. A text without the guidance (custom
+ * instructions of the operator) is returned unchanged.
+ */
+function threatModelGuidance(text, trusted, dir = __dirname) {
+  if (trusted) return text;
+  const use = withParts("{{THREAT_MODEL_USE}}", {}, dir);
+  const untrusted = withParts("{{THREAT_MODEL_UNTRUSTED}}", {}, dir);
+  return text.includes(use) ? text.replace(use, untrusted) : text;
+}
+
+/**
  * A short hash of the text of the skill that unit packets hold: the reviewer instructions, the candidate rules, the
  * prompt parts, the attack classes, the companion files with their signals, and the framework defaults. A packet and a merge of another version of the skill have another hash.
  */
@@ -388,4 +401,4 @@ function skillVersion(dir = __dirname) {
   return h.digest("hex").slice(0, 12);
 }
 
-module.exports = { COMPANION_FILES, COMPANION_LIMITS, LIFECYCLE, MORE_FILE, ORDINARY, candidateRules, codeWords, companionParts, companionScores, companionSection, moreChecks, promptPart, promptParts, skillVersion, classBlock, render, reviewerSection, withParts };
+module.exports = { COMPANION_FILES, COMPANION_LIMITS, LIFECYCLE, MORE_FILE, ORDINARY, candidateRules, codeWords, companionParts, companionScores, companionSection, moreChecks, promptPart, promptParts, skillVersion, classBlock, render, reviewerSection, threatModelGuidance, withParts };
