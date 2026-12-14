@@ -50,10 +50,10 @@ const path = require("path");
 const classes = require("../attack-classes.cjs");
 const frameworks = require("../framework-defaults.cjs");
 const orgContext = require("../org-context.cjs");
+const gitRun = require("../git-run.cjs");
 // The same for every packet, so it is built once.
 const classSection = `${classes.candidateRules(path.join(__dirname, ".."))}\n\n${classes.reviewerSection(path.join(__dirname, ".."))}`;
 const crypto = require("crypto");
-const { execFileSync } = require("child_process");
 // The threat model files and the file rules of diff review mode.
 const { ALWAYS_REVIEW, THREAT_MODEL_PATHS, classify, findThreatModelPath, visible, parseThreatModel, focusThreatModel } = require("../diff-review/build-packet.cjs");
 
@@ -139,7 +139,7 @@ function gitStartWarning(error, who) {
 
 function listFiles(repo) {
   try {
-    const out = execFileSync("git", ["-C", repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+    const out = gitRun.run(repo, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
       { maxBuffer: 256 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
     const names = out.toString("utf8").split("\0").filter(Boolean);
     if (names.length) return { files: [...new Set(names)], source: "git" };
@@ -159,14 +159,14 @@ function listFiles(repo) {
 /** The files that git tracks, relative to the repository directory. Empty when it is not a git repository. */
 function trackedFiles(repo) {
   try {
-    const out = execFileSync("git", ["-C", repo, "ls-files", "-z", "--cached"], { maxBuffer: 256 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
+    const out = gitRun.run(repo, ["ls-files", "-z", "--cached"], { maxBuffer: 256 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
     return out.toString("utf8").split("\0").filter(Boolean);
   } catch (error) { gitStartWarning(error, "plan-units"); return []; }
 }
 
 function commitOf(repo) {
   try {
-    return execFileSync("git", ["-C", repo, "rev-parse", "HEAD"], { stdio: ["ignore", "pipe", "ignore"] }).toString().trim() || null;
+    return gitRun.run(repo, ["rev-parse", "HEAD"], { stdio: ["ignore", "pipe", "ignore"] }).toString().trim() || null;
   } catch (_) { return null; }
 }
 
@@ -494,7 +494,7 @@ function skillPinWarnings(invoked, skillDir = path.join(__dirname, "..")) {
     lines.push(`plan-units: WARNING: the skill directory ${called} is reached through a symlink: its target can change during the audit. Copy it with the links resolved (cp -rL ${called} <dir>), or use SKILL_DIR=${real} for every later step.`);
   }
   let status = "";
-  try { status = execFileSync("git", ["-C", real, "status", "--porcelain", "--", "."], { stdio: ["ignore", "pipe", "ignore"] }).toString("utf8"); } catch (error) { gitStartWarning(error, "plan-units"); }
+  try { status = gitRun.run(real, ["status", "--porcelain", "--", "."], { stdio: ["ignore", "pipe", "ignore"] }).toString("utf8"); } catch (error) { gitStartWarning(error, "plan-units"); }
   if (status.trim()) {
     lines.push(`plan-units: WARNING: the skill directory ${real} is a git tree with uncommitted changes (${status.trim().split("\n").length} files): the files can change during the audit. Copy it with the links resolved (cp -rL ${real} <dir>), and use the copy as SKILL_DIR for every step.`);
   }

@@ -46,9 +46,8 @@ const classes = require("../attack-classes.cjs");
 const frameworks = require("../framework-defaults.cjs");
 const orgContext = require("../org-context.cjs");
 const gate = require("./gate.cjs");
+const gitRun = require("../git-run.cjs");
 const crypto = require("crypto");
-const { execFileSync } = require("child_process");
-
 const PACKET_VERSION = 1;
 const EXIT_NOTHING_TO_REVIEW = 10;
 const DATA_MARKER = gate.CHANGE_MARKER;
@@ -152,9 +151,10 @@ function hasOwn(value, key) {
 function makeGit(repo) {
   return function git(args, { allowFail = false, raw = false } = {}) {
     try {
-      const out = execFileSync("git", ["-c", "core.quotepath=off", "-c", "color.ui=false", "-c", "diff.mnemonicPrefix=false", "-c", "diff.noprefix=false", "-c", "diff.relative=false", ...args], {
+      const out = gitRun.run(repo, args, {
+        configArgs: ["-c", "core.quotepath=off", "-c", "color.ui=false", "-c", "diff.mnemonicPrefix=false", "-c", "diff.noprefix=false", "-c", "diff.relative=false"],
         cwd: repo, maxBuffer: LIMITS.gitOutputBytes, stdio: ["ignore", "pipe", "pipe"],
-        env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C" },
+        env: { LC_ALL: "C" },
       });
       return raw ? out : out.toString("utf8");
     } catch (error) {

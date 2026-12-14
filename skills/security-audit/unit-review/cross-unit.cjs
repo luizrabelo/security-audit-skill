@@ -96,13 +96,13 @@
 
 const fs = require("fs");
 const path = require("path");
-const { execFileSync } = require("child_process");
 const gate = require("../diff-review/gate.cjs");
 const units = require("./merge-units.cjs");
 const classes = require("../attack-classes.cjs");
 const planner = require("./plan-units.cjs");
 const orgContext = require("../org-context.cjs");
 const parsers = require("../deps/parsers.cjs");
+const gitRun = require("../git-run.cjs");
 
 const DATA_MARKER = "=== CROSS-UNIT DATA ===";
 const LIFECYCLE_MARKER = "=== LIFECYCLE DATA ===";
@@ -266,7 +266,7 @@ const DEP_BUMP = /\b(bump|update|upgrade)s?\b[^:]*\b(packages?|dependenc|version
 const MANIFEST = /(^|\/)(package\.json|go\.(mod|sum)|Cargo\.toml|requirements[^/]*\.txt|pyproject\.toml|Gemfile|pom\.xml|build\.gradle(\.kts)?|[^/]*\.lock|\.nvmrc|\.node-version|\.tool-versions)$/;
 
 function gitText(repo, args) {
-  try { return execFileSync("git", ["-C", repo, ...args], { maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] }).toString("utf8"); } catch (error) {
+  try { return gitRun.run(repo, args, { maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] }).toString("utf8"); } catch (error) {
     planner.gitStartWarning(error, "cross-unit");
     throw error;
   }

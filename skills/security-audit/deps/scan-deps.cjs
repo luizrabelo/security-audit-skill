@@ -60,6 +60,7 @@
 
 const childProcess = require("child_process");
 const fs = require("fs");
+const gitRun = require("../git-run.cjs");
 const path = require("path");
 const planner = require("../unit-review/plan-units.cjs");
 
@@ -93,7 +94,7 @@ function parseArgs(argv) {
 
 function trackedFiles(repo) {
   try {
-    return childProcess.execFileSync("git", ["-C", repo, "ls-files"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).split("\n").filter(Boolean)
+    return gitRun.run(repo, ["ls-files"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).split("\n").filter(Boolean)
       .filter((f) => !/(^|\/)(node_modules|vendor|third_party)\//.test(f));
   } catch (error) {
     if (planner.gitStartWarning(error, "scan-deps")) throw new Error(`git could not start (${error.code}): the lockfiles of ${repo} are not read`);
