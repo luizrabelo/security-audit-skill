@@ -4,7 +4,7 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 
-const { AGENT, HARNESSES, agentConfig, forbidden, opencodeArgs, parseArgs, promptFor } = require("./run-agents.cjs");
+const { AGENT, HARNESSES, agentConfig, agentEnv, forbidden, opencodeArgs, parseArgs, promptFor, resolveBinary } = require("./run-agents.cjs");
 const replyOf = (f, run) => HARNESSES.opencode.reply(f, undefined, run);
 const gate = require("../diff-review/gate.cjs");
 
@@ -245,4 +245,45 @@ test("OpenCode 2.x reaches the standalone reviewer when the catalog cannot resol
   const result = run("openai/gpt-6.2-sol#medium", "standalone");
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stderr, /self-test: passed.*read=completed/);
+});
+
+test("agentEnv passes the basics and the provider keys, and no other credential of the operator", () => {
+  const keys = ["AWS_SECRET_ACCESS_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "AZURE_CLIENT_SECRET", "KUBECONFIG",
+    "SSH_AUTH_SOCK", "GH_TOKEN", "GITHUB_TOKEN", "NPM_TOKEN", "MY_CUSTOM_TOKEN", "RANDOM_OPERATOR_VAR",
+    "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"];
+  const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+  Object.assign(process.env, Object.fromEntries(keys.map((k) => [k, "x"])));
+  try {
+    const env = agentEnv({ OPENCODE_CONFIG_CONTENT: "{}" });
+    for (const denied of ["AWS_SECRET_ACCESS_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "AZURE_CLIENT_SECRET", "KUBECONFIG",
+      "SSH_AUTH_SOCK", "GH_TOKEN", "GITHUB_TOKEN", "NPM_TOKEN", "MY_CUSTOM_TOKEN", "RANDOM_OPERATOR_VAR"]) {
+      assert.equal(env[denied], undefined, denied);
+    }
+    assert.equal(env.ANTHROPIC_API_KEY, "x");
+    assert.equal(env.OPENAI_API_KEY, "x");
+    assert.equal(env.CLAUDE_CODE_OAUTH_TOKEN, "x");
+    assert.equal(env.OPENCODE_CONFIG_CONTENT, "{}");
+    assert.ok(env.PATH || env.Path);
+  } finally {
+    for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
+});
+
+test("resolveBinary finds an absolute PATH entry and ignores the current directory", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "resolve-binary-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const name = process.platform === "win32" ? "myagenttool.exe" : "myagenttool";
+  fs.writeFileSync(path.join(dir, name), "");
+  if (process.platform !== "win32") fs.chmodSync(path.join(dir, name), 0o755);
+  const savedPath = process.env.PATH;
+  const savedPathext = process.env.PATHEXT;
+  process.env.PATH = [".", "", dir].join(path.delimiter);
+  try {
+    assert.equal(resolveBinary("myagenttool"), path.join(dir, name));
+    assert.equal(resolveBinary("definitely-not-a-real-tool-xyz"), "definitely-not-a-real-tool-xyz");
+    assert.equal(resolveBinary("/bin/sh"), "/bin/sh");
+  } finally {
+    if (savedPath === undefined) delete process.env.PATH; else process.env.PATH = savedPath;
+    if (savedPathext === undefined) delete process.env.PATHEXT; else process.env.PATHEXT = savedPathext;
+  }
 });
