@@ -28,6 +28,10 @@
  *                         no install script runs), for the agents of the reachability check. Maven: the -sources.jar
  *                         of Maven Central (some artifacts have none). PHP: the dist archive that Packagist names
  *                         (often a GitHub zipball). Swift has no registry archive: Swift packages are not fetched.
+ *                         Downloads are https-only, restricted to the registry host of the ecosystem (redirects
+ *                         included), size-capped while streaming, and unpacked by an internal extractor that
+ *                         refuses absolute/traversal paths, links and device entries; a failed unpack leaves
+ *                         no partial tree behind.
  *   --fetch-package <n>   also unpack the locked version of this package into --fetch-sources (more than one time), for
  *                         a dependency that decides a security check without an advisory (round 2 of the cross-unit pass)
  *   --sizes               with --fetch-package: ask the registry for the size of each named package, print it, and write
@@ -61,6 +65,7 @@
 const childProcess = require("child_process");
 const fs = require("fs");
 const path = require("path");
+const zlib = require("zlib");
 const planner = require("../unit-review/plan-units.cjs");
 
 const OSV = "https://api.osv.dev/v1";
@@ -101,7 +106,15 @@ function trackedFiles(repo) {
   }
 }
 
-const read = (repo, file) => fs.readFileSync(path.join(repo, file), "utf8");
+// Lockfiles/manifests are read with a pre-read size cap: a planted giant file
+// in the checkout must not be slurped into memory before any limit applies.
+const MAX_MANIFEST_BYTES = 64 * 1024 * 1024;
+const read = (repo, file) => {
+  const p = path.join(repo, file);
+  const st = fs.statSync(p);
+  if (st.size > MAX_MANIFEST_BYTES) throw new Error(`${file} is ${st.size} bytes, over the ${MAX_MANIFEST_BYTES}-byte read limit`);
+  return fs.readFileSync(p, "utf8");
+};
 
 // --- parsers: each returns [{ ecosystem, name, version, source? }] ---
 
@@ -692,36 +705,287 @@ async function archiveUrl(fetch, p) {
   return null; // swift: no registry archive
 }
 
+// --- source download hardening -------------------------------------------
+// Registry archives are metadata-driven (a lockfile or registry response can
+// name any URL), so downloads are host-allowlisted per ecosystem, streamed
+// with size caps and a timeout, and unpacked by an internal extractor that
+// refuses absolute paths, `..`, backslashes, drive letters, links and device
+// entries — never the `tar`/`unzip` binaries from PATH (whose traversal
+// behaviour is platform-defined and which may not exist at all).
+const FETCH_LIMITS = Object.freeze({
+  archiveBytes: 128 * 1024 * 1024,   // compressed download
+  unpackedBytes: 512 * 1024 * 1024,  // total across all entries
+  fileBytes: 128 * 1024 * 1024,      // single entry
+  entries: 20000,
+  timeoutMs: 120000,
+});
+const ARCHIVE_HOSTS = Object.freeze({
+  npm: ["registry.npmjs.org"],
+  go: ["proxy.golang.org"],
+  cargo: ["static.crates.io"],
+  pypi: ["files.pythonhosted.org"],
+  maven: ["repo1.maven.org", "repo.maven.apache.org", "maven-central.storage-download.googleapis.com"],
+  rubygems: ["rubygems.org", "index.rubygems.org"],
+  hex: ["repo.hex.pm"],
+  nuget: ["api.nuget.org"],
+  pub: ["storage.googleapis.com", "pub.dev"],
+  // Packagist dist URLs are metadata-driven and usually point at a forge.
+  packagist: ["api.github.com", "github.com", "codeload.github.com", "gitlab.com", "bitbucket.org"],
+});
+
+function sanitizeVersion(version) {
+  return String(version).replace(/[^A-Za-z0-9._+-]+/g, "_").slice(0, 128);
+}
+
+function assertArchiveHost(ecosystem, rawUrl) {
+  let u;
+  try { u = new URL(rawUrl); } catch { throw new Error(`not a URL: ${String(rawUrl).slice(0, 80)}`); }
+  if (u.protocol !== "https:") throw new Error(`archive URL is not https (${u.protocol}//${u.hostname})`);
+  const hosts = ARCHIVE_HOSTS[ecosystem] || [];
+  if (!hosts.includes(u.hostname.toLowerCase())) throw new Error(`archive host ${u.hostname} is not an allowed ${ecosystem} host`);
+  return u;
+}
+
+async function downloadToFile(fetchFn, ecosystem, url, dest) {
+  assertArchiveHost(ecosystem, url);
+  const init = { headers: { "user-agent": "security-audit-skill scan-deps" }, redirect: "follow" };
+  if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") init.signal = AbortSignal.timeout(FETCH_LIMITS.timeoutMs);
+  const res = await fetchFn(url, init);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  if (res.url) assertArchiveHost(ecosystem, res.url); // a redirect may not leave the allowlist
+  const declared = res.headers && typeof res.headers.get === "function" ? Number(res.headers.get("content-length")) : NaN;
+  if (Number.isFinite(declared) && declared > FETCH_LIMITS.archiveBytes) throw new Error(`archive is ${declared} bytes, over the ${FETCH_LIMITS.archiveBytes}-byte limit`);
+  const fd = fs.openSync(dest, "w");
+  try {
+    if (res.body && typeof res.body.getReader === "function") {
+      const reader = res.body.getReader();
+      let total = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.length;
+        if (total > FETCH_LIMITS.archiveBytes) throw new Error(`archive exceeds the ${FETCH_LIMITS.archiveBytes}-byte limit`);
+        fs.writeSync(fd, value);
+      }
+    } else {
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (buf.length > FETCH_LIMITS.archiveBytes) throw new Error(`archive exceeds the ${FETCH_LIMITS.archiveBytes}-byte limit`);
+      fs.writeSync(fd, buf);
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function safeEntryRelPath(name) {
+  if (!name || name.includes("\0") || name.includes("\\")) throw new Error(`refusing entry path ${JSON.stringify(String(name).slice(0, 80))}`);
+  if (path.posix.isAbsolute(name) || /^[A-Za-z]:/.test(name)) throw new Error(`refusing absolute entry path ${name.slice(0, 80)}`);
+  const parts = name.split("/").filter((p) => p !== "" && p !== ".");
+  if (parts.length === 0 || parts.includes("..")) throw new Error(`refusing entry path ${name.slice(0, 80)}`);
+  return parts.join("/");
+}
+
+function ensureDirInside(root, relDir) {
+  let cur = root;
+  for (const part of relDir.split("/").filter(Boolean)) {
+    cur = path.join(cur, part);
+    let st = null;
+    try { st = fs.lstatSync(cur); } catch { /* not yet created */ }
+    if (st) {
+      if (st.isSymbolicLink() || !st.isDirectory()) throw new Error(`refusing to unpack through ${cur}`);
+    } else {
+      fs.mkdirSync(cur);
+    }
+  }
+  return cur;
+}
+
+function tarCString(buf, start, len) {
+  const slice = buf.subarray(start, start + len);
+  const end = slice.indexOf(0);
+  return slice.subarray(0, end < 0 ? len : end).toString("utf8");
+}
+
+function tarOctal(buf, start, len) {
+  if (buf[start] & 0x80) throw new Error("refusing tar entry with base-256 size encoding");
+  const text = tarCString(buf, start, len).trim();
+  const n = text === "" ? 0 : parseInt(text, 8);
+  if (!Number.isFinite(n) || n < 0) throw new Error("refusing tar entry with invalid size field");
+  return n;
+}
+
+// Minimal ustar/pax/GNU-longname reader. onEntry(name, type, data|null).
+function parseTar(buffer, onEntry) {
+  let offset = 0;
+  let pendingLong = null;
+  let paxPath = null;
+  let sawEntry = false;
+  while (offset + 512 <= buffer.length) {
+    const header = buffer.subarray(offset, offset + 512);
+    if (header.every((b) => b === 0)) break; // end-of-archive blocks
+    let name = tarCString(header, 0, 100);
+    const magic = tarCString(header, 257, 6);
+    if (magic.startsWith("ustar")) {
+      const prefix = tarCString(header, 345, 155);
+      if (prefix) name = `${prefix}/${name}`;
+    }
+    const size = tarOctal(header, 124, 12);
+    const type = String.fromCharCode(header[156]);
+    const dataStart = offset + 512;
+    if (dataStart + size > buffer.length) throw new Error("tar archive is truncated");
+    const data = buffer.subarray(dataStart, dataStart + size);
+    if (type === "L") {
+      pendingLong = tarCString(data, 0, data.length);
+    } else if (type === "x") {
+      // pax extended header: sequence of "len key=value\n" records.
+      let p = 0;
+      const text = data.toString("utf8");
+      while (p < text.length) {
+        const sp = text.indexOf(" ", p);
+        if (sp < 0) break;
+        const recLen = parseInt(text.slice(p, sp), 10);
+        if (!Number.isFinite(recLen) || recLen <= 0) break;
+        const rec = text.slice(sp + 1, p + recLen - 1); // strip trailing \n
+        const eq = rec.indexOf("=");
+        if (eq > 0 && rec.slice(0, eq) === "path") paxPath = rec.slice(eq + 1);
+        p += recLen;
+      }
+    } else if (type === "g") {
+      // global pax header: ignore
+    } else {
+      sawEntry = true;
+      onEntry(paxPath || pendingLong || name, type, data);
+      pendingLong = null;
+      paxPath = null;
+    }
+    offset = dataStart + Math.ceil(size / 512) * 512;
+  }
+  if (!sawEntry && buffer.length > 0) throw new Error("not a tar archive (no entries)");
+}
+
+function extractTarBuffer(buffer, target, onlyName) {
+  let total = 0;
+  let count = 0;
+  parseTar(buffer, (name, type, data) => {
+    count += 1;
+    if (count > FETCH_LIMITS.entries) throw new Error(`archive has more than ${FETCH_LIMITS.entries} entries`);
+    if (onlyName && name !== onlyName) return;
+    if (type === "5") { ensureDirInside(target, safeEntryRelPath(name)); return; }
+    if (type !== "0" && type !== "\0" && type !== "") throw new Error(`refusing tar entry of type ${JSON.stringify(type)} (${String(name).slice(0, 80)})`);
+    if (data.length > FETCH_LIMITS.fileBytes) throw new Error(`entry ${name.slice(0, 80)} exceeds the per-file limit`);
+    total += data.length;
+    if (total > FETCH_LIMITS.unpackedBytes) throw new Error("archive unpacks past the total size limit");
+    const rel = safeEntryRelPath(name);
+    const parent = path.posix.dirname(rel);
+    if (parent !== ".") ensureDirInside(target, parent);
+    fs.writeFileSync(path.join(target, rel), data);
+  });
+  if (onlyName && count === 0) throw new Error(`archive does not contain ${onlyName}`);
+}
+
+function extractZipBuffer(buffer, target) {
+  let eocd = -1;
+  for (let i = buffer.length - 22; i >= Math.max(0, buffer.length - 66000); i -= 1) {
+    if (buffer.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) throw new Error("not a zip archive (no end of central directory)");
+  const totalEntries = buffer.readUInt16LE(eocd + 10);
+  if (totalEntries === 0xffff) throw new Error("refusing zip64 archives");
+  if (totalEntries > FETCH_LIMITS.entries) throw new Error(`archive has more than ${FETCH_LIMITS.entries} entries`);
+  let off = buffer.readUInt32LE(eocd + 16);
+  let total = 0;
+  for (let n = 0; n < totalEntries; n += 1) {
+    if (off + 46 > buffer.length || buffer.readUInt32LE(off) !== 0x02014b50) throw new Error("corrupt zip central directory");
+    const madeBy = buffer.readUInt16LE(off + 4);
+    const flags = buffer.readUInt16LE(off + 8);
+    const method = buffer.readUInt16LE(off + 10);
+    const compSize = buffer.readUInt32LE(off + 20);
+    const uncompSize = buffer.readUInt32LE(off + 24);
+    const nameLen = buffer.readUInt16LE(off + 28);
+    const extraLen = buffer.readUInt16LE(off + 30);
+    const commentLen = buffer.readUInt16LE(off + 32);
+    const extAttrs = buffer.readUInt32LE(off + 38);
+    const localOff = buffer.readUInt32LE(off + 42);
+    const name = buffer.subarray(off + 46, off + 46 + nameLen).toString("utf8");
+    off += 46 + nameLen + extraLen + commentLen;
+    if (flags & 0x1) throw new Error(`refusing encrypted zip entry ${name.slice(0, 80)}`);
+    if (((madeBy >> 8) & 0xff) === 3 && ((extAttrs >>> 16) & 0o170000) === 0o120000) {
+      throw new Error(`refusing symlink zip entry ${name.slice(0, 80)}`);
+    }
+    if (localOff + 30 > buffer.length || buffer.readUInt32LE(localOff) !== 0x04034b50) throw new Error("corrupt zip local header");
+    const lName = buffer.readUInt16LE(localOff + 26);
+    const lExtra = buffer.readUInt16LE(localOff + 28);
+    const dataStart = localOff + 30 + lName + lExtra;
+    if (dataStart + compSize > buffer.length) throw new Error("zip archive is truncated");
+    const rel = safeEntryRelPath(name.endsWith("/") ? name.slice(0, -1) : name);
+    if (name.endsWith("/")) { ensureDirInside(target, rel); continue; }
+    if (uncompSize > FETCH_LIMITS.fileBytes) throw new Error(`entry ${name.slice(0, 80)} exceeds the per-file limit`);
+    const comp = buffer.subarray(dataStart, dataStart + compSize);
+    let data;
+    if (method === 0) data = Buffer.from(comp);
+    else if (method === 8) data = zlib.inflateRawSync(comp, { maxOutputLength: FETCH_LIMITS.fileBytes + 1 });
+    else throw new Error(`refusing zip entry with compression method ${method}`);
+    if (data.length !== uncompSize) throw new Error(`zip entry ${name.slice(0, 80)} size mismatch`);
+    total += data.length;
+    if (total > FETCH_LIMITS.unpackedBytes) throw new Error("archive unpacks past the total size limit");
+    const parent = path.posix.dirname(rel);
+    if (parent !== ".") ensureDirInside(target, parent);
+    fs.writeFileSync(path.join(target, rel), data);
+  }
+}
+
+function extractArchive(file, where, target) {
+  fs.mkdirSync(target, { recursive: true });
+  if (where.kind === "zip") {
+    extractZipBuffer(fs.readFileSync(file), target);
+  } else if (where.kind === "tar" && where.inner) {
+    // A .gem or a Hex tarball is a plain tar that holds the source as one inner .tar.gz.
+    extractTarBuffer(fs.readFileSync(file), target, where.inner);
+    const innerPath = path.join(target, where.inner);
+    const gz = zlib.gunzipSync(fs.readFileSync(innerPath), { maxOutputLength: FETCH_LIMITS.unpackedBytes + 1 });
+    fs.rmSync(innerPath);
+    extractTarBuffer(gz, target, null);
+  } else if (where.kind === "tgz") {
+    const gz = zlib.gunzipSync(fs.readFileSync(file), { maxOutputLength: FETCH_LIMITS.unpackedBytes + 1 });
+    extractTarBuffer(gz, target, null);
+  } else {
+    extractTarBuffer(fs.readFileSync(file), target, null);
+  }
+}
+
 async function fetchSources(fetch, list, dir) {
   fs.mkdirSync(dir, { recursive: true });
+  const root = path.resolve(dir);
   const done = [];
   const failed = [];
   const unique = [...new Map(list.map((a) => [`${a.ecosystem} ${a.package} ${a.version}`, a])).values()];
   for (const a of unique) {
-    const name = `${a.ecosystem}-${a.package.replace(/[^A-Za-z0-9._-]+/g, "_")}-${a.version}`;
-    const target = path.join(dir, name);
+    const name = `${a.ecosystem}-${a.package.replace(/[^A-Za-z0-9._-]+/g, "_")}-${sanitizeVersion(a.version)}`;
+    const target = path.resolve(root, name);
+    const file = `${target}.part`;
+    if (path.dirname(target) !== root) { failed.push(`${name}: refusing package directory outside the fetch dir`); continue; }
     if (fs.existsSync(target)) { done.push(name); continue; }
+    if (!/^[A-Za-z0-9._+~-]+$/.test(a.version) || a.version.includes("..")) {
+      failed.push(`${name}: refusing unsafe version string`);
+      continue;
+    }
     try {
       const where = await archiveUrl(fetch, { ecosystem: a.ecosystem, name: a.package, version: a.version });
       if (!where) { failed.push(`${name}: no archive for this ecosystem`); continue; }
-      const res = await fetch(where.url, { headers: { "user-agent": "security-audit-skill scan-deps" } });
-      if (!res.ok) { failed.push(`${name}: HTTP ${res.status}`); continue; }
-      const file = `${target}.${where.kind}`;
-      fs.writeFileSync(file, Buffer.from(await res.arrayBuffer()));
-      fs.mkdirSync(target);
-      // Unpack only: no install script, no build. tar and unzip refuse absolute paths and `..` by default.
-      if (where.kind === "zip") childProcess.execFileSync("unzip", ["-q", file, "-d", target]);
-      else if (where.kind === "tar") {
-        // A .gem or a Hex tarball is a plain tar that holds the source as one inner .tar.gz.
-        childProcess.execFileSync("tar", ["-xf", file, "-C", target, "--no-same-owner", "--no-same-permissions", where.inner]);
-        childProcess.execFileSync("tar", ["-xzf", path.join(target, where.inner), "-C", target, "--no-same-owner", "--no-same-permissions"]);
-        fs.rmSync(path.join(target, where.inner));
-      } else childProcess.execFileSync("tar", ["-xzf", file, "-C", target, "--no-same-owner", "--no-same-permissions"]);
-      fs.rmSync(file);
+      await downloadToFile(fetch, a.ecosystem, where.url, file);
+      // Unpack only: no install script, no build, no external tar/unzip.
+      extractArchive(file, where, target);
+      fs.rmSync(file, { force: true });
       done.push(name);
-    } catch (error) { failed.push(`${name}: ${error.message.slice(0, 120)}`); }
+    } catch (error) {
+      // Never leave a partial tree behind: an existing target dir is treated
+      // as complete on the next run.
+      try { fs.rmSync(file, { force: true }); } catch { /* best effort */ }
+      try { fs.rmSync(target, { recursive: true, force: true }); } catch { /* best effort */ }
+      failed.push(`${name}: ${error.message.slice(0, 120)}`);
+    }
   }
-  return { dir: path.resolve(dir), done, failed };
+  return { dir: root, done, failed };
 }
 
 /**
