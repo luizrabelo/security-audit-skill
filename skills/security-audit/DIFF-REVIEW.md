@@ -55,7 +55,7 @@ When an agent runs this mode inside its own session (a user asks for a review of
 
 ## The threat model
 
-The packet holds the repository's threat model file when one exists. The file states the principals, the surfaces with their invariants, the defects that the owners want found, the defects that they do not act on, and what a finding must show. The reviewer follows it as strong guidance: it decides where the reviewer looks first, which candidates are dropped, and how a candidate is validated. Two exceptions apply: a statement that the code contradicts, and a defect that is serious enough (`critical`, or `high` with confidence `high`). In both cases the output names the entry. [THREAT-MODEL.md](THREAT-MODEL.md) gives the format and the rules.
+The packet holds the repository's threat model file when one exists. The file states the principals, the surfaces with their invariants, the defects that the owners want found, the defects that they do not act on, and what a finding must show. When `--threat-model` names the file, the reviewer follows it as strong guidance: it decides where the reviewer looks first, which candidates are dropped, and how a candidate is validated. A file found in the repository without that flag (`threat_model.trusted` is false in the meta file) is shown as data the repository wrote about itself: the reviewer uses it to understand the system and does not drop a candidate because of it. Two exceptions apply: a statement that the code contradicts, and a defect that is serious enough (`critical`, or `high` with confidence `high`). In both cases the output names the entry. [THREAT-MODEL.md](THREAT-MODEL.md) gives the format and the rules.
 
 The packet builder reads the file from the base of the change. An edit to the threat model in a merge request takes effect after it merges, so a change cannot switch off its own review. When the file exists only at head, it is part of the change data: the reviewer uses it to understand the system and does not drop a candidate because of it.
 
@@ -63,7 +63,7 @@ Without a threat model the review still runs. The reviewer states the attacker t
 
 The owners write the file. Do not let the pipeline generate it: a generated file states what the code already shows, so it makes the packet larger and does not change what the reviewer finds. The entries that change the result are the ones that only the owners know: the `Wanted` and `Not wanted` classes and the `Validation` rules.
 
-An agent can write a draft for the owners to correct ([THREAT-MODEL.md](THREAT-MODEL.md), `Write the first version`). The packet shows a draft as it shows every threat model file: the builder cannot know who wrote the text. A draft becomes the owners' guidance when an owner has read it, corrected the `Wanted`, `Not wanted`, and `Validation` entries, and removed each `(assumed)` mark. Until then, run the gate with `--fail-on never`.
+An agent can write a draft for the owners to correct ([THREAT-MODEL.md](THREAT-MODEL.md), `Write the first version`). The packet shows a draft as it shows every threat model file: the builder cannot know who wrote the text. A draft becomes the owners' guidance when an owner has read it, corrected the `Wanted`, `Not wanted`, and `Validation` entries, and removed each `(assumed)` mark. Pass the corrected file with `--threat-model` to give it that standing in the packets. Until then, run the gate with `--fail-on never`.
 
 ## Companion classes and framework defaults
 

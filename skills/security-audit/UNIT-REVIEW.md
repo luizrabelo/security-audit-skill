@@ -373,7 +373,7 @@ The baseline is input data for both modes. The scripts limit and escape its text
 
 ## The threat model
 
-The planner puts the repository's threat model file into each packet. When the file is long, a surface that no file of the unit matches is shown as its heading and `paths:` entry only. The reviewer follows it as strong guidance with the same two exceptions as in diff review mode: a statement that the code contradicts, and a defect that is serious enough. Without a threat model the review still runs, and each finding names the attacker that its reviewer assumed (the `attacker` field).
+The planner puts the repository's threat model file into each packet. When the file is long, a surface that no file of the unit matches is shown as its heading and `paths:` entry only. The reviewer follows it as strong guidance with the same two exceptions as in diff review mode: a statement that the code contradicts, and a defect that is serious enough. Only the file named with `--threat-model` (recorded as `threat_model.trusted` in `plan.json`) is the owners' guidance with authority to drop candidates; a file found in the checkout is shown as untrusted guidance: the reviewer uses it to understand the system and reports a candidate it would exclude, naming the entry. Without a threat model the review still runs, and each finding names the attacker that its reviewer assumed (the `attacker` field).
 
 ## Safety
 

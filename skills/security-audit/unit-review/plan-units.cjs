@@ -271,17 +271,20 @@ function makeUnits(files, maxFiles, maxBytes) {
   return units;
 }
 
+/** The threat model file: the one the operator names with --threat-model when given (`trusted`: the owners'
+ *  guidance), else the first known or tracked threat model file of the checkout (not trusted: the
+ *  repository describing itself, shown to the reviewers without authority over what they report). */
 function findThreatModel(repo, opts) {
-  if (!opts.useThreatModel) return { path: null, text: null };
+  if (!opts.useThreatModel) return { path: null, text: null, trusted: false };
   const candidates = opts.threatModel ? [opts.threatModel] : [...THREAT_MODEL_PATHS, findThreatModelPath(trackedFiles(repo))].filter(Boolean);
   for (const candidate of candidates) {
     const full = path.resolve(repo, candidate);
     if (fs.existsSync(full) && fs.statSync(full).isFile()) {
-      return { path: path.relative(repo, full).split(path.sep).join("/"), text: fs.readFileSync(full, "utf8") };
+      return { path: path.relative(repo, full).split(path.sep).join("/"), text: fs.readFileSync(full, "utf8"), trusted: Boolean(opts.threatModel) };
     }
   }
   if (opts.threatModel) throw new Error(`threat model ${opts.threatModel} not found`);
-  return { path: null, text: null };
+  return { path: null, text: null, trusted: false };
 }
 
 /** The threat model for one unit: the surfaces that no file of the unit matches are reduced when the file is long. */
@@ -341,7 +344,8 @@ function previousFindings(baseline, unit) {
 }
 
 function renderPacket(instructions, plan, units, unit, tm, surfaces, opts, previous = [], companions = "", defaults = "", context = "") {
-  const out = [classes.withParts(instructions.trim(), { MARKER: DATA_MARKER, BUDGET: opts.budget }, path.join(__dirname, "..")), "", classSection, ""];
+  const filled = classes.withParts(instructions.trim(), { MARKER: DATA_MARKER, BUDGET: opts.budget }, path.join(__dirname, ".."));
+  const out = [classes.threatModelGuidance(filled, !tm || tm.text === null || tm.trusted === true, path.join(__dirname, "..")), "", classSection, ""];
   if (companions) out.push(companions, "");
   if (defaults) out.push(defaults, "");
   if (context) out.push(context, "");
@@ -436,7 +440,7 @@ function build(opts) {
   }
   const plan = {
     version: PLAN_VERSION, skill_version: classes.skillVersion(path.join(__dirname, "..")), commit: commitOf(repo), scope: scopes, scope_source: scopeFromBaseline ? "baseline" : "option", file_source: listed.source,
-    threat_model: tm.path ? { path: tm.path, sha256: tmHash, surfaces: surfaces.length, unmatched_paths: unmatched } : null,
+    threat_model: tm.path ? { path: tm.path, sha256: tmHash, surfaces: surfaces.length, unmatched_paths: unmatched, trusted: tm.trusted === true } : null,
     limits: { max_files: opts.maxFiles, max_bytes: opts.maxBytes, budget: opts.budget },
     baseline: baseline ? { commit: typeof baseline.commit === "string" && /^[0-9a-f]{7,64}$/.test(baseline.commit) ? baseline.commit : null, threat_model_changed: ((baseline.threat_model || {}).sha256 || null) !== tmHash, ...(contextChanged ? { org_context_changed: true } : {}) } : null,
     ...(context ? { org_context: { source: context.source, sha256: context.sha256, topics: context.topics.length, skipped: context.skipped } } : {}),
