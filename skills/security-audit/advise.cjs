@@ -32,6 +32,7 @@ const planner = require("./unit-review/plan-units.cjs");
 const crossUnit = require("./unit-review/cross-unit.cjs");
 const scanDeps = require("./deps/scan-deps.cjs");
 const parsers = require("./deps/parsers.cjs");
+const safeIo = require("./safe-io.cjs");
 
 // The estimates, calibrated on 11 full audits of 4 to 183 units (2026-11, effort medium, delegate/run-agents.cjs, 4
 // agents at a time and one at 6, on a shared host). The earlier estimate was low by a factor of 1.1 to 2.0 in agents
@@ -165,7 +166,7 @@ function signals(repo, files) {
   const stateFiles = new Set();
   for (const file of files) {
     let text;
-    try { text = fs.readFileSync(path.join(repo, file), "utf8"); } catch { continue; }
+    try { text = safeIo.readTextCapped(path.join(repo, file), 400000); } catch { continue; }
     if (text.length > 400000) continue;
     const s = (text.match(STATE_WORDS) || []).length;
     const t = (text.match(TRUST_WORDS) || []).length;
@@ -298,7 +299,7 @@ function secondPass(opts) {
   for (const u of plan.units) {
     if (!score.has(u.id)) continue;
     let words = 0;
-    for (const file of u.files) { try { words += (fs.readFileSync(path.join(opts.repo, file), "utf8").match(STATE_WORDS) || []).length; } catch { /* gone */ } }
+    for (const file of u.files) { try { words += (safeIo.readTextCapped(path.join(opts.repo, file), 400000).match(STATE_WORDS) || []).length; } catch { /* gone or over the limit */ } }
     score.get(u.id).state = words;
   }
   const rows = [...score.values()];

@@ -53,6 +53,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const gate = require("../diff-review/gate.cjs");
+const safeIo = require("../safe-io.cjs");
 
 const AGENT = "auditreader";
 const READ_TOOLS = ["read", "glob", "grep", "list"];
@@ -352,7 +353,7 @@ async function runAll(opts) {
   }
   if (todo.length && !checkOpenCodeModel(opts)) return EXIT.missing;
   // The merge names the model in its report.
-  fs.writeFileSync(path.join(opts.replies, "run-agents.json"), `${JSON.stringify({ harness: opts.harness, model: opts.model || null, effort: opts.harness === "command" ? opts.effort || null : effortOf(opts), parallel: opts.parallel, timeout: opts.timeout }, null, 2)}\n`);
+      safeIo.writeArtifact(path.join(opts.replies, "run-agents.json"), `${JSON.stringify({ harness: opts.harness, model: opts.model || null, effort: opts.harness === "command" ? opts.effort || null : effortOf(opts), parallel: opts.parallel, timeout: opts.timeout }, null, 2)}\n`);
   const queue = [...todo];
   const failed = [];
   const worker = async () => {
@@ -373,7 +374,7 @@ async function runAll(opts) {
           const why = invalidReply(reply.text);
           if (why) {
             const kept = `${raw.replace(/\.jsonl$/, "")}.invalid.txt`;
-            fs.writeFileSync(kept, reply.text);
+            safeIo.writeArtifact(kept, reply.text);
             reply.error = `${why}; the text is in ${path.relative(opts.replies, kept)}`;
             delete reply.text;
           }

@@ -46,6 +46,7 @@ const classes = require("../attack-classes.cjs");
 const frameworks = require("../framework-defaults.cjs");
 const orgContext = require("../org-context.cjs");
 const gate = require("./gate.cjs");
+const safeIo = require("../safe-io.cjs");
 const crypto = require("crypto");
 const { execFileSync } = require("child_process");
 
@@ -502,7 +503,7 @@ function headTexts(git, top, review, headSha) {
         const full = path.join(top, f.path);
         const stat = fs.lstatSync(full);
         if (stat.isSymbolicLink()) text = fs.readlinkSync(full);
-        else if (stat.isFile()) text = fs.readFileSync(full, "utf8");
+        else if (stat.isFile() && stat.size <= LIMITS.selectionFileBytes) text = fs.readFileSync(full, "utf8");
       } catch (_) { /* not readable: no text */ }
     }
     return { path: f.path, text: text.slice(0, LIMITS.selectionFileBytes) };
@@ -871,7 +872,7 @@ function build(opts) {
 function writeFile(flag, file, text) {
   try {
     fs.mkdirSync(path.dirname(path.resolve(file)), { recursive: true });
-    fs.writeFileSync(file, text);
+    safeIo.writeArtifact(file, text);
   } catch (error) {
     throw new UsageError(`cannot write ${flag} ${file} (${error.code || error.message})`);
   }

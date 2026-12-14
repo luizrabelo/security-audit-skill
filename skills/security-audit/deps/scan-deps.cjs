@@ -60,6 +60,7 @@
 
 const childProcess = require("child_process");
 const fs = require("fs");
+const safeIo = require("../safe-io.cjs");
 const path = require("path");
 const planner = require("../unit-review/plan-units.cjs");
 
@@ -825,8 +826,8 @@ async function run(opts, baseFetch = globalThis.fetch) {
     process.stderr.write(`scan-deps: WARNING: the network is blocked or not reachable (${blocked.code} for ${blocked.host}): the harness sandbox can block it. The results that need the network are missing: run with network access, or report the dependency steps as blocked.\n`);
   }
   fs.mkdirSync(opts.out, { recursive: true });
-  fs.writeFileSync(path.join(opts.out, "deps.json"), `${JSON.stringify(result, null, 2)}\n`);
-  fs.writeFileSync(path.join(opts.out, "deps.md"), render(result));
+  safeIo.writeArtifact(path.join(opts.out, "deps.json"), `${JSON.stringify(result, null, 2)}\n`);
+  safeIo.writeArtifact(path.join(opts.out, "deps.md"), render(result));
   const adv = result.advisories;
   process.stderr.write(`scan-deps: ${packages.length} packages (${pub.length} public) in ${lockfiles.length} lockfiles${adv ? `, ${adv.length} advisories` : ""}${result.outdated ? `, ${result.outdated.length} direct dependencies behind` : ""}${result.errors.length ? `, NOT complete: ${result.errors.join("; ")}` : ""}\n`);
   if (adv && adv.length) process.stderr.write(`scan-deps: next: the reachability check of the ${adv.length} advisories (cross-unit.cjs --advisories ${path.join(opts.out, "deps.json")}${result.sources ? ` --context ${result.sources.dir}` : ""}).\n`);

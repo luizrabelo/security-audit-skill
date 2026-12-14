@@ -103,6 +103,7 @@ const classes = require("../attack-classes.cjs");
 const planner = require("./plan-units.cjs");
 const orgContext = require("../org-context.cjs");
 const parsers = require("../deps/parsers.cjs");
+const safeIo = require("../safe-io.cjs");
 
 const DATA_MARKER = "=== CROSS-UNIT DATA ===";
 const LIFECYCLE_MARKER = "=== LIFECYCLE DATA ===";
@@ -547,7 +548,7 @@ function writeLifecycle(opts) {
     const instructions = fs.readFileSync(opts.instructions || path.join(__dirname, "lifecycle-inventory.md"), "utf8");
     const out = renderHeader(instructions, opts, report, plan, LIFECYCLE_MARKER, 0, 1);
     out.push("", gate.endMarker(LIFECYCLE_MARKER), "");
-    fs.writeFileSync(path.join(opts.out, "l000.md"), out.join("\n"));
+    safeIo.writeArtifact(path.join(opts.out, "l000.md"), out.join("\n"));
     index.push({ name: "l000", items: [] });
   } else {
     let reply;
@@ -568,11 +569,11 @@ function writeLifecycle(opts) {
       out.push(itemBlocks([record]), "");
       out.push("## Attack classes for this pass", "", "These blocks are from the class files of the skill. Apply each block that fits your family to every flow of it (step 2 of the instructions).", "", classes);
       out.push(gate.endMarker(LIFECYCLE_MARKER), "");
-      fs.writeFileSync(path.join(opts.out, `${name}.md`), out.join("\n"));
+      safeIo.writeArtifact(path.join(opts.out, `${name}.md`), out.join("\n"));
       index.push({ name, items: [] });
     });
   }
-  fs.writeFileSync(path.join(opts.out, "items.json"), `${JSON.stringify({ version: 1, kind: opts.lifecycleInventory ? "lifecycle-inventory" : "lifecycle", known: opts.known.map((f) => path.resolve(f)), report: path.resolve(opts.report), context: opts.context.map((d) => ({ name: contextName(d), dir: path.resolve(d) })), packets: index }, null, 2)}\n`);
+  safeIo.writeArtifact(path.join(opts.out, "items.json"), `${JSON.stringify({ version: 1, kind: opts.lifecycleInventory ? "lifecycle-inventory" : "lifecycle", known: opts.known.map((f) => path.resolve(f)), report: path.resolve(opts.report), context: opts.context.map((d) => ({ name: contextName(d), dir: path.resolve(d) })), packets: index }, null, 2)}\n`);
   process.stderr.write(`cross-unit: ${index.length} lifecycle prompt${index.length === 1 ? "" : "s"} (${opts.out})\n`);
   return 0;
 }
@@ -680,7 +681,7 @@ function writeEntry(opts) {
       out.push("", "## Your part of the repository", "", `List the entry points whose handler is in one of these files. Read the router and the framework setup wherever they are, as far as they apply to these handlers. Other agents list the entry points of the other files. Give each entry point an id that starts with \`${name.toUpperCase()}-\`.`, "");
       for (const u of part) for (const f of u.files) out.push(`- \`${gate.cleanText(f, 300)}\``);
       out.push("", gate.endMarker(ENTRY_MARKER), "");
-      fs.writeFileSync(path.join(opts.out, `${name}.md`), out.join("\n"));
+      safeIo.writeArtifact(path.join(opts.out, `${name}.md`), out.join("\n"));
       index.push({ name, items: [] });
     });
   } else {
@@ -701,14 +702,14 @@ function writeEntry(opts) {
         const line = (o) => (o.kind === "form" ? `- ${o.entry}: form of ${o.field}: the authorization reads ${o.reads}; the ${o.other}` : `- ${o.entry}: ${o.kind} ${o.control} (${o.peers_with} of ${o.peers} peers have it)`);
         out.push("## Outliers", "", mine.length ? mine.map(line).join("\n") : "- None: the controls of the peers agree. Check what the group needs (step 2).", "");
         out.push(sections, "", gate.endMarker(ENTRY_MARKER), "");
-        fs.writeFileSync(path.join(opts.out, `${name}.md`), out.join("\n"));
+        safeIo.writeArtifact(path.join(opts.out, `${name}.md`), out.join("\n"));
         index.push({ name, items: [] });
       }
     }
     if (!index.length) process.stderr.write("cross-unit: the map has no group with an outlier or a state change\n");
   }
   const reason = index.length ? null : opts.entryInventory ? "no unit to map" : "the map has no group with an outlier or a state change";
-  fs.writeFileSync(path.join(opts.out, "items.json"), `${JSON.stringify({ version: 1, kind: opts.entryInventory ? "entry-inventory" : "entry", ...(reason ? { reason } : {}), known: opts.known.map((f) => path.resolve(f)), report: path.resolve(opts.report), context: opts.context.map((d) => ({ name: contextName(d), dir: path.resolve(d) })), packets: index }, null, 2)}\n`);
+  safeIo.writeArtifact(path.join(opts.out, "items.json"), `${JSON.stringify({ version: 1, kind: opts.entryInventory ? "entry-inventory" : "entry", ...(reason ? { reason } : {}), known: opts.known.map((f) => path.resolve(f)), report: path.resolve(opts.report), context: opts.context.map((d) => ({ name: contextName(d), dir: path.resolve(d) })), packets: index }, null, 2)}\n`);
   process.stderr.write(`cross-unit: ${index.length} entry-point prompt${index.length === 1 ? "" : "s"} (${opts.out})\n`);
   return 0;
 }
@@ -734,11 +735,11 @@ function writeVariants(opts) {
     const name = `v${String(i + 1).padStart(3, "0")}`;
     const out = renderHeader(instructions, opts, report, plan, DATA_MARKER, i, chosen.length);
     out.push("", "## Your defect", "", itemBlocks([{ id: f.id, ...pick(f, FINDING_FIELDS) }]), "", sections, "", gate.endMarker(DATA_MARKER), "");
-    fs.writeFileSync(path.join(opts.out, `${name}.md`), out.join("\n"));
+    safeIo.writeArtifact(path.join(opts.out, `${name}.md`), out.join("\n"));
     index.push({ name, items: [], source: f.id });
   });
   const reason = chosen.length ? null : `no confirmed finding of severity ${opts.variantSeverity} or above and no unchecked high or critical finding`;
-  fs.writeFileSync(path.join(opts.out, "items.json"), `${JSON.stringify({ version: 1, kind: "variants", ...(reason ? { reason } : {}), known: opts.known.map((x) => path.resolve(x)), report: path.resolve(opts.report), context: opts.context.map((d) => ({ name: contextName(d), dir: path.resolve(d) })), packets: index }, null, 2)}\n`);
+  safeIo.writeArtifact(path.join(opts.out, "items.json"), `${JSON.stringify({ version: 1, kind: "variants", ...(reason ? { reason } : {}), known: opts.known.map((x) => path.resolve(x)), report: path.resolve(opts.report), context: opts.context.map((d) => ({ name: contextName(d), dir: path.resolve(d) })), packets: index }, null, 2)}\n`);
   process.stderr.write(`cross-unit: ${index.length} variant prompt${index.length === 1 ? "" : "s"}, one for each confirmed finding of severity ${opts.variantSeverity} or above and each unchecked high or critical finding${eligible.length > chosen.length ? `; ${eligible.length - chosen.length} more over the limit of ${opts.maxVariants} (--max-variants)` : ""} (${opts.out})\n`);
   return 0;
 }
@@ -759,10 +760,10 @@ function writeHistory(opts) {
     const out = renderHeader(instructions, opts, report, plan, DATA_MARKER, i, parts.length);
     out.push("", "## Your defect", "", `History items: ${part.length} commits of this repository that fixed a defect. For each item, this repository fixed this defect here: find the same root cause elsewhere, or a place where the fix is incomplete. Each item starts with a line \`--- <id>\`. A long value continues on the lines that start with two spaces. \`diff.<n>\` are the first lines of the change.`, "");
     out.push(itemBlocks(part.map((item) => item.record)), "", sections, "", gate.endMarker(DATA_MARKER), "");
-    fs.writeFileSync(path.join(opts.out, `${name}.md`), out.join("\n"));
+    safeIo.writeArtifact(path.join(opts.out, `${name}.md`), out.join("\n"));
     index.push({ name, items: [], sources: part.map((item) => item.id) });
   });
-  fs.writeFileSync(path.join(opts.out, "items.json"), `${JSON.stringify({ version: 1, kind: "history", history: { commits: history.commits, seeds: history.seeds.length, reason: history.reason }, known: opts.known.map((x) => path.resolve(x)), report: path.resolve(opts.report), context: opts.context.map((d) => ({ name: contextName(d), dir: path.resolve(d) })), packets: index }, null, 2)}\n`);
+  safeIo.writeArtifact(path.join(opts.out, "items.json"), `${JSON.stringify({ version: 1, kind: "history", history: { commits: history.commits, seeds: history.seeds.length, reason: history.reason }, known: opts.known.map((x) => path.resolve(x)), report: path.resolve(opts.report), context: opts.context.map((d) => ({ name: contextName(d), dir: path.resolve(d) })), packets: index }, null, 2)}\n`);
   if (index.length) process.stderr.write(`cross-unit: ${index.length} history prompt${index.length === 1 ? "" : "s"} with ${history.seeds.length} commits that fixed a security defect (${opts.out})\n`);
   else process.stderr.write(`cross-unit: no history prompt: ${history.reason}. The history lens does not run; the final report says so.\n`);
   return 0;
@@ -932,7 +933,7 @@ function writeDepSources(opts) {
   const plan = dependencySources(previous.resolutions, deps);
   const commands = depSourceCommands(plan, opts.depSources, deps, opts.repo);
   fs.mkdirSync(opts.out, { recursive: true });
-  fs.writeFileSync(path.join(opts.out, "dep-sources.json"), `${JSON.stringify({ version: 1, deps: path.resolve(opts.depSources), unresolved: path.resolve(opts.unresolved), ...plan, named: plan.named.slice(0, DEP_SOURCES.listed), commands }, null, 2)}\n`);
+  safeIo.writeArtifact(path.join(opts.out, "dep-sources.json"), `${JSON.stringify({ version: 1, deps: path.resolve(opts.depSources), unresolved: path.resolve(opts.unresolved), ...plan, named: plan.named.slice(0, DEP_SOURCES.listed), commands }, null, 2)}\n`);
   const lines = depSourceLines(plan, commands);
   process.stderr.write(`${(lines.length ? lines : ["cross-unit: dependency sources: no unresolved item names a locked package."]).join("\n")}\n`);
   return 0;
@@ -1029,11 +1030,11 @@ function writeDepParsers(opts) {
     out.push(itemBlocks([{ id, ecosystem: g.ecosystem, package: g.package, versions: g.versions.join(", "), kind: g.kind, direct: g.direct ? "yes" : "no",
       used_in: g.files.join(", ") || "no file of the items imports it: search the repository", named_by: g.named_by.slice(0, 20).join(", "),
       source: dirs.length ? dirs.join(", ") : "not fetched: the source is not in a context repository. Read the use in this repository; a fact in the source is `unresolved`." }]), "", sections, "", gate.endMarker(DATA_MARKER), "");
-    fs.writeFileSync(path.join(opts.out, `${name}.md`), out.join("\n"));
+    safeIo.writeArtifact(path.join(opts.out, `${name}.md`), out.join("\n"));
     index.push({ name, items: [], sources: [id], package: `${g.ecosystem} ${g.package}` });
   });
   const reason = chosen.length ? null : "no locked public parser dependency is on a path that a finding, lead, open condition, or entry point names";
-  fs.writeFileSync(path.join(opts.out, "items.json"), `${JSON.stringify({ version: 1, kind: "dep-parsers", ...(reason ? { reason } : {}), parsers: chosen.map((g) => ({ ecosystem: g.ecosystem, package: g.package, kind: g.kind, versions: g.versions, files: g.files, named_by: g.named_by })), known: opts.known.map((x) => path.resolve(x)), report: path.resolve(opts.report), context: opts.context.map((d) => ({ name: contextName(d), dir: path.resolve(d) })), packets: index }, null, 2)}\n`);
+  safeIo.writeArtifact(path.join(opts.out, "items.json"), `${JSON.stringify({ version: 1, kind: "dep-parsers", ...(reason ? { reason } : {}), parsers: chosen.map((g) => ({ ecosystem: g.ecosystem, package: g.package, kind: g.kind, versions: g.versions, files: g.files, named_by: g.named_by })), known: opts.known.map((x) => path.resolve(x)), report: path.resolve(opts.report), context: opts.context.map((d) => ({ name: contextName(d), dir: path.resolve(d) })), packets: index }, null, 2)}\n`);
   if (!index.length) process.stderr.write(`cross-unit: no dependency-parser prompt: ${reason}\n`);
   else process.stderr.write(`cross-unit: ${index.length} dependency-parser prompt${index.length === 1 ? "" : "s"}: ${chosen.map((g) => `${g.package} (${g.kind})`).join(", ")} (${opts.out})\n`);
   if (missing.length) {
@@ -1074,16 +1075,16 @@ function writePackets(opts) {
   const index = [];
   groups.forEach((group, i) => {
     const name = `x${String(i + 1).padStart(3, "0")}`;
-    fs.writeFileSync(path.join(opts.out, `${name}.md`), renderPacket(instructions, opts, report, plan, group, i, groups.length, context));
+    safeIo.writeArtifact(path.join(opts.out, `${name}.md`), renderPacket(instructions, opts, report, plan, group, i, groups.length, context));
     index.push({ name, items: group.map((item) => item.id) });
   });
   // With no item, one prompt still does steps 2 and 3 of a round; the reachability check has nothing to do.
   const reason = opts.advisories && !previous && !groups.length ? `0 advisories are items${advisories.left.length ? ` (${advisories.left.length} of dev dependencies or of low severity left out; --all-advisories takes them)` : ""}` : null;
   if (!groups.length && !(opts.advisories && !previous)) {
-    fs.writeFileSync(path.join(opts.out, "x001.md"), renderPacket(instructions, opts, report, plan, [], 0, 1, context));
+    safeIo.writeArtifact(path.join(opts.out, "x001.md"), renderPacket(instructions, opts, report, plan, [], 0, 1, context));
     index.push({ name: "x001", items: [] });
   }
-  fs.writeFileSync(path.join(opts.out, "items.json"), `${JSON.stringify({ version: 1, kind: opts.unresolved ? "round2" : opts.advisories ? "advisories" : "round1", ...(opts.advisories || opts.unresolved ? {} : { invariants: stated.length }),
+  safeIo.writeArtifact(path.join(opts.out, "items.json"), `${JSON.stringify({ version: 1, kind: opts.unresolved ? "round2" : opts.advisories ? "advisories" : "round1", ...(opts.advisories || opts.unresolved ? {} : { invariants: stated.length }),
     ...(advisories ? { advisories: { items: advisories.kept.length, left_out: advisories.left.length, all: opts.allAdvisories } } : {}), ...(reason ? { reason } : {}), known: [...new Set([...opts.known, ...(opts.unresolved ? [opts.unresolved] : [])])].map((f) => path.resolve(f)), report: path.resolve(opts.report), context: opts.context.map((d) => ({ name: contextName(d), dir: path.resolve(d) })), packets: index }, null, 2)}\n`);
   if (reason) { process.stderr.write(`cross-unit: no reachability prompt: ${reason}. No agent runs; items.json records it, and the final report shows the step as run with nothing to do.\n`); return 0; }
   process.stderr.write(`cross-unit: ${index.reduce((n, p) => n + p.items.length, 0)} items in ${index.length} prompt${index.length === 1 ? "" : "s"}${stated.length && !opts.unresolved ? `, with ${stated.length} stated invariants` : ""} (${opts.out})\n`);
@@ -1112,10 +1113,10 @@ function writeChains(opts) {
     const record = (f) => ({ id: f.id, ...pick(f, FINDING_FIELDS) });
     out.push("", "## Primitives", "", "Each item starts with a line `--- <id>`. A long value continues on the lines that start with two spaces.", "", itemBlocks(primitives.map(record)));
     out.push("", "## Confirmed findings", "", confirmed.length ? itemBlocks(confirmed.map(record)) : "None.", "", gate.endMarker(DATA_MARKER), "");
-    fs.writeFileSync(path.join(opts.out, "c001.md"), out.join("\n"));
+    safeIo.writeArtifact(path.join(opts.out, "c001.md"), out.join("\n"));
     index.push({ name: "c001", items: [], sources: [...primitives, ...confirmed].map((f) => f.id) });
   } else reason = `${primitives.length} primitive${primitives.length === 1 ? "" : "s"}; the chain step needs ${CHAINS.primitives}`;
-  fs.writeFileSync(path.join(opts.out, "items.json"), `${JSON.stringify({ version: 1, kind: "chains", chains: { primitives: primitives.length, confirmed: confirmed.length, reason }, known: opts.known.map((x) => path.resolve(x)), report: path.resolve(opts.report), context: opts.context.map((d) => ({ name: contextName(d), dir: path.resolve(d) })), packets: index }, null, 2)}\n`);
+  safeIo.writeArtifact(path.join(opts.out, "items.json"), `${JSON.stringify({ version: 1, kind: "chains", chains: { primitives: primitives.length, confirmed: confirmed.length, reason }, known: opts.known.map((x) => path.resolve(x)), report: path.resolve(opts.report), context: opts.context.map((d) => ({ name: contextName(d), dir: path.resolve(d) })), packets: index }, null, 2)}\n`);
   if (index.length) process.stderr.write(`cross-unit: 1 chain prompt with ${primitives.length} primitives and ${confirmed.length} confirmed findings (${opts.out})\n`);
   else process.stderr.write(`cross-unit: no chain prompt: ${reason}\n`);
   return 0;
@@ -1240,7 +1241,7 @@ function mergeReplies(opts) {
     else {
       fs.mkdirSync(opts.checkPackets, { recursive: true });
       const instructions = fs.readFileSync(path.join(__dirname, "verify.md"), "utf8");
-      for (const group of groups) fs.writeFileSync(path.join(opts.checkPackets, `${group.name}.md`), units.renderCheckPacket(instructions, { threat_model: report.threat_model, scope: auditScope(report, null) }, group, opts.repo));
+      for (const group of groups) safeIo.writeArtifact(path.join(opts.checkPackets, `${group.name}.md`), units.renderCheckPacket(instructions, { threat_model: report.threat_model, scope: auditScope(report, null) }, group, opts.repo));
       result.second_check = { prompts: groups.length, findings: groups.reduce((n, g) => n + g.findings.length, 0) };
     }
   }
@@ -1256,8 +1257,8 @@ function mergeReplies(opts) {
     defect: count("defect"), no_defect: count("no-defect"), unresolved: count("unresolved"), unanswered: count("unanswered"), groups: result.groups.length, repeated_groups: repeatedGroups, out_of_scope: result.out_of_scope.length, rejected,
     repeated: repeated.length, same_place: samePlace, notes_without_candidate: (items.packets || []).flatMap((p) => p.items).filter((id) => id.startsWith("N-") && !result.resolutions.some((r) => r.id === id)).length };
   fs.mkdirSync(opts.out, { recursive: true });
-  fs.writeFileSync(path.join(opts.out, "cross-unit.json"), `${JSON.stringify(result, null, 2)}\n`);
-  fs.writeFileSync(path.join(opts.out, "cross-unit.md"), renderReport(result, report, earlier));
+  safeIo.writeArtifact(path.join(opts.out, "cross-unit.json"), `${JSON.stringify(result, null, 2)}\n`);
+  safeIo.writeArtifact(path.join(opts.out, "cross-unit.md"), renderReport(result, report, earlier));
   const s = result.summary;
   if (result.second_check) {
     const c = result.second_check;

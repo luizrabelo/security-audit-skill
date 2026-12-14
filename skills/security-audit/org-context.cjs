@@ -10,6 +10,7 @@
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
+const safeIo = require("./safe-io.cjs");
 const { codeWords } = require("./attack-classes.cjs");
 
 // The path of the file in a repository, from its root.
@@ -47,12 +48,12 @@ function readContext(repo, explicit) {
   let text;
   let source;
   if (explicit) {
-    try { text = fs.readFileSync(explicit, "utf8"); } catch (error) { throw new Error(`cannot read --org-context ${explicit} (${error.code || error.message})`); }
+    try { text = safeIo.readTextCapped(explicit, 1024 * 1024); } catch (error) { throw new Error(`cannot read --org-context ${explicit} (${error.code || error.message})`); }
     source = path.basename(explicit);
   } else {
     const file = repo ? path.join(repo, REPO_FILE) : null;
     if (!file || !fs.existsSync(file) || !fs.lstatSync(file).isFile()) return null;
-    text = fs.readFileSync(file, "utf8");
+    try { text = safeIo.readTextCapped(file, 1024 * 1024); } catch (_) { return null; }
     source = REPO_FILE;
   }
   return fromText(source, text);
