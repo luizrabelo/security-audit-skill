@@ -366,3 +366,74 @@ test("a blocked network is named as a warning and an error, not read as no advis
   assert.equal(written.length, 1);
   assert.match(written[0], /^advise: WARNING: git could not start \(EPERM spawnSync git\): the harness sandbox can block it\./);
 });
+
+// A minimal stored (method 0) zip with one entry per {name, data}.
+function zipStore(entries) {
+  const chunks = [];
+  const central = [];
+  let offset = 0;
+  for (const e of entries) {
+    const nameB = Buffer.from(e.name);
+    const dataB = Buffer.from(e.data);
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt32LE(dataB.length, 18);
+    local.writeUInt32LE(dataB.length, 22);
+    local.writeUInt16LE(nameB.length, 26);
+    chunks.push(local, nameB, dataB);
+    const cen = Buffer.alloc(46);
+    cen.writeUInt32LE(0x02014b50, 0);
+    cen.writeUInt16LE(20, 4);
+    cen.writeUInt16LE(20, 6);
+    cen.writeUInt32LE(dataB.length, 20);
+    cen.writeUInt32LE(dataB.length, 24);
+    cen.writeUInt16LE(nameB.length, 28);
+    cen.writeUInt32LE(offset, 42);
+    central.push(cen, nameB);
+    offset += local.length + nameB.length + dataB.length;
+  }
+  const cenSize = central.reduce((s, c) => s + c.length, 0);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(cenSize, 12);
+  eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([...chunks, ...central, eocd]);
+}
+
+test("a zip-slip archive is refused and leaves nothing behind", async () => {
+  const zip = zipStore([{ name: "../evil.txt", data: "pwned" }, { name: "ok.txt", data: "ok" }]);
+  const repo = repoWith({
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/evil/pkg v1.0.0\n",
+  });
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), "scan-slip-"));
+  const sources = path.join(work, "sources");
+  const out = path.join(work, "out");
+  const fakeFetch = async (url) => (url === "https://proxy.golang.org/github.com/evil/pkg/@v/v1.0.0.zip"
+    ? { ok: true, status: 200, headers: { get: () => null }, arrayBuffer: async () => zip.buffer.slice(zip.byteOffset, zip.byteOffset + zip.length) }
+    : { ok: false, status: 404 });
+  assert.equal(await run(parseArgs(["--repo", repo, "--out", out, "--fetch-sources", sources, "--fetch-package", "github.com/evil/pkg", "--yes"]), fakeFetch), 0);
+  assert.equal(fs.existsSync(path.join(sources, "evil.txt")), false, "entry escaped the package dir");
+  assert.equal(fs.existsSync(path.join(work, "evil.txt")), false);
+  assert.equal(fs.existsSync(path.join(sources, "go-github.com_evil_pkg-v1.0.0")), false, "partial tree must be removed");
+  const deps = JSON.parse(fs.readFileSync(path.join(out, "deps.json"), "utf8"));
+  assert.match(deps.sources.failed[0], /refusing entry path/);
+});
+
+test("a metadata-driven archive URL on a foreign host is refused", async () => {
+  const repo = repoWith({ "requirements.txt": "evilpkg==1.0.0\n" });
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), "scan-host-"));
+  const sources = path.join(work, "sources");
+  const out = path.join(work, "out");
+  const fakeFetch = async (url) => {
+    if (url === "https://pypi.org/pypi/evilpkg/1.0.0/json") {
+      return { ok: true, status: 200, json: async () => ({ urls: [{ packagetype: "sdist", url: "https://evil.example/x.tar.gz" }] }) };
+    }
+    return { ok: false, status: 404 };
+  };
+  assert.equal(await run(parseArgs(["--repo", repo, "--out", out, "--fetch-sources", sources, "--fetch-package", "evilpkg", "--yes"]), fakeFetch), 0);
+  const deps = JSON.parse(fs.readFileSync(path.join(out, "deps.json"), "utf8"));
+  assert.match(deps.sources.failed[0], /not an allowed pypi host/);
+});
